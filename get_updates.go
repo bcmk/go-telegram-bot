@@ -27,11 +27,23 @@ type AllowedUpdates []string
 func (b *Bot) getUpdates(ctx context.Context, wg *sync.WaitGroup) {
 	defer wg.Done()
 
+	// On Shutdown, stop fetching: cancel the in-flight long-poll via reqCtx,
+	// while ctx (the handler ctx) stays live so the last batch is still pushed.
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-b.draining:
+			cancel()
+		case <-reqCtx.Done():
+		}
+	}()
+
 	var timeoutAfterError time.Duration
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-reqCtx.Done():
 			return
 		default:
 		}
@@ -41,7 +53,7 @@ func (b *Bot) getUpdates(ctx context.Context, wg *sync.WaitGroup) {
 				b.debugHandler("wait after error, %v", timeoutAfterError)
 			}
 			select {
-			case <-ctx.Done():
+			case <-reqCtx.Done():
 				return
 			case <-time.After(timeoutAfterError):
 			}
@@ -58,7 +70,7 @@ func (b *Bot) getUpdates(ctx context.Context, wg *sync.WaitGroup) {
 
 		var updates []*models.Update
 
-		errRequest := b.rawRequest(ctx, "getUpdates", params, &updates)
+		errRequest := b.rawRequest(reqCtx, "getUpdates", params, &updates)
 		if errRequest != nil {
 			if errors.Is(errRequest, context.Canceled) {
 				return

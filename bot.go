@@ -60,6 +60,16 @@ type Bot struct {
 	allowedUpdates AllowedUpdates
 
 	updates chan *models.Update
+
+	draining   chan struct{}
+	drainOnce  sync.Once
+	shutdownMx sync.Mutex
+	runnersWG  sync.WaitGroup
+	handlersWG sync.WaitGroup
+	// webhookMx guards the gate-check-and-enqueue in WebhookHandler.
+	// Handlers read-hold it; Shutdown write-acquires it as a barrier before
+	// draining, so no enqueue that passed the gate lands after the drain.
+	webhookMx sync.RWMutex
 }
 
 // New creates new Bot instance
@@ -81,7 +91,8 @@ func New(token string, options ...Option) (*Bot, error) {
 		checkInitTimeout:   defaultCheckInitTimeout,
 		workers:            defaultWorkers,
 
-		updates: make(chan *models.Update, defaultUpdatesChanCap),
+		updates:  make(chan *models.Update, defaultUpdatesChanCap),
+		draining: make(chan struct{}),
 	}
 
 	for _, o := range options {
@@ -119,29 +130,88 @@ func (b *Bot) Token() string {
 
 // StartWebhook starts the Bot with webhook mode
 func (b *Bot) StartWebhook(ctx context.Context) {
-	wg := sync.WaitGroup{}
-
-	wg.Add(b.workers)
+	b.runnersWG.Add(b.workers)
 	for i := 0; i < b.workers; i++ {
-		go b.waitUpdates(ctx, &wg)
+		go b.waitUpdates(ctx, &b.runnersWG)
 	}
 
-	wg.Wait()
+	b.runnersWG.Wait()
 }
 
 // Start the bot
 func (b *Bot) Start(ctx context.Context) {
-	wg := sync.WaitGroup{}
+	b.runnersWG.Add(1 + b.workers)
 
-	wg.Add(1)
-	go b.getUpdates(ctx, &wg)
-
-	wg.Add(b.workers)
+	go b.getUpdates(ctx, &b.runnersWG)
 	for i := 0; i < b.workers; i++ {
-		go b.waitUpdates(ctx, &wg)
+		go b.waitUpdates(ctx, &b.runnersWG)
 	}
 
-	wg.Wait()
+	b.runnersWG.Wait()
+}
+
+// Shutdown gracefully stops the bot: it signals the workers and getUpdates to
+// stop, waits for them to exit, drains everything still buffered through the
+// handlers, and waits for those handlers (including async ones) to finish. Each
+// phase is bounded by ctx. The run context is never touched, so Shutdown works
+// whether or not it has been cancelled. Once it begins, WebhookHandler rejects
+// new webhooks with 503 so Telegram redelivers them. Safe to call repeatedly or
+// concurrently; a concurrent call blocks until the in-progress one returns (its
+// own ctx does not interrupt that wait), then no-ops.
+func (b *Bot) Shutdown(ctx context.Context) error {
+	b.shutdownMx.Lock()
+	defer b.shutdownMx.Unlock()
+
+	b.drainOnce.Do(func() { close(b.draining) })
+
+	if err := waitWG(ctx, &b.runnersWG); err != nil {
+		return err
+	}
+
+	// Barrier: wait out any webhook enqueue that already passed the draining
+	// gate, so drainUpdates cannot empty the channel while one is in flight.
+	// The guarded section holds no I/O, so this returns promptly.
+	if err := b.barrierWebhooks(ctx); err != nil {
+		return err
+	}
+
+	b.drainUpdates(ctx)
+
+	return waitWG(ctx, &b.handlersWG)
+}
+
+// barrierWebhooks blocks until no webhook handler holds the enqueue lock,
+// i.e. every enqueue that passed the draining gate has landed. Bounded by ctx.
+func (b *Bot) barrierWebhooks(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		b.webhookMx.Lock()
+		b.webhookMx.Unlock() //nolint:staticcheck // barrier: acquire then release
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// waitWG waits for wg, bounded by ctx.
+func waitWG(ctx context.Context, wg *sync.WaitGroup) error {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func defaultErrorsHandler(err error) {

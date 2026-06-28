@@ -182,6 +182,27 @@ func TestWebhookHandler_ContextDone(t *testing.T) {
 	}
 }
 
+// TestWebhookHandler_RejectsDuringShutdown checks that once draining starts, the
+// handler returns 503 (so Telegram redelivers) and does not enqueue.
+func TestWebhookHandler_RejectsDuringShutdown(t *testing.T) {
+	bot := &Bot{
+		draining: make(chan struct{}),
+		updates:  make(chan *models.Update, 10),
+	}
+	close(bot.draining)
+
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString(`{"update_id":1}`))
+	w := httptest.NewRecorder()
+	bot.WebhookHandler()(w, req)
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusServiceUnavailable)
+	}
+	if len(bot.updates) != 0 {
+		t.Fatalf("update enqueued during shutdown: %d", len(bot.updates))
+	}
+}
+
 func containsString(s, substr string) bool {
 	return bytes.Contains([]byte(s), []byte(substr))
 }
