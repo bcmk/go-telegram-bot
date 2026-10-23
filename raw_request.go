@@ -97,6 +97,10 @@ func (b *Bot) rawRequest(ctx context.Context, method string, params any, dest an
 
 	errDecode := json.Unmarshal(body, &r)
 	if errDecode != nil {
+		// A gateway in front of the Bot API answers a 5xx with a body that may not be JSON.
+		if resp.StatusCode >= http.StatusInternalServerError {
+			return fmt.Errorf("%w for method %s, %s", ErrorServer, method, resp.Status)
+		}
 		return fmt.Errorf("error decode response body for method %s, %s, %w", method, body, errDecode)
 	}
 
@@ -127,6 +131,9 @@ func (b *Bot) rawRequest(ctx context.Context, method string, params any, dest an
 			}
 			return err
 		default:
+			if resp.StatusCode >= http.StatusInternalServerError {
+				return fmt.Errorf("%w for method %s, %d %s", ErrorServer, method, resp.StatusCode, r.Description)
+			}
 			return fmt.Errorf("error response from telegram for method %s, %d %s", method, r.ErrorCode, r.Description)
 		}
 	}

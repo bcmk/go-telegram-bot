@@ -424,6 +424,7 @@ This library includes error handling. It provides the following error types:
 - **TooManyRequestsError: (429)** This error indicates that the bot has received too many requests within a short period. It includes a RetryAfter value indicating when to retry the request.
 - **ErrorNotFound (404):** This error indicates that the requested resource was not found.
 - **ErrorConflict (409):** This error indicates a conflict occurred during the request.
+- **ErrorServer (5xx):** This error indicates that Telegram, or a gateway in front of it, failed to process the request.
 
 Usage:
 ```go
@@ -452,6 +453,10 @@ if errors.Is(err, mybot.ErrorNotFound) {
 
 if errors.Is(err, mybot.ErrorConflict) {
     // Handle the ErrorConflict (409) case here
+}
+
+if errors.Is(err, mybot.ErrorServer) {
+    // Handle the ErrorServer (5xx) case here
 }
 ```
 
