@@ -12,6 +12,7 @@ var (
 	ErrorTooManyRequests = errors.New("too many requests")
 	ErrorNotFound        = errors.New("not found")
 	ErrorConflict        = errors.New("conflict")
+	ErrorServer          = errors.New("server error")
 )
 
 type TooManyRequestsError struct {

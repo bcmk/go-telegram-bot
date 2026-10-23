@@ -58,6 +58,7 @@ func TestStandardErrors(t *testing.T) {
 		{ErrorTooManyRequests, "too many requests"},
 		{ErrorNotFound, "not found"},
 		{ErrorConflict, "conflict"},
+		{ErrorServer, "server error"},
 	}
 
 	for _, tt := range tests {
